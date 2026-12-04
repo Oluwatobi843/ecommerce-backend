@@ -13,11 +13,13 @@ import { UserOnboardingHelper } from './helper/user-onboarding.helper';
 import { ManagerAccessHelper } from './helper/manager-access.helper';
 import { EmailVerification } from './entities/email-verification.entity';
 import { OtpHelper } from './helper/otp.helper';
+import { MailModule } from '../mail/mail.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([User, EmailVerification]),
     JwtModule.register({}),
+     MailModule,
   ],
   controllers: [UserAuthController],
   providers: [

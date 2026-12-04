@@ -1,4 +1,6 @@
+import { Injectable } from '@nestjs/common';
 
+@Injectable()
 export class UserHelper {
   normalizeEmail(email: string): string {
     return email.trim().toLowerCase();
