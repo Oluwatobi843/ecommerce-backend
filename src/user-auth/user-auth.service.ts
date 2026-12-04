@@ -1,0 +1,775 @@
+import {
+  Injectable,
+  ConflictException,
+  BadRequestException,
+} from '@nestjs/common';
+
+import { DataSource } from 'typeorm';
+import * as bcrypt from 'bcrypt';
+
+import { MailService } from '../mail/mail.service';
+import { JwtHelper } from './helper/jwt-helper';
+
+import { User } from './entities/user.entity';
+import { EmailVerification } from './entities/email-verification.entity';
+
+import { UserRole } from './enum/user-role';
+import { OtpPurpose } from './enum/otp-purpose';
+
+import { UnauthorizedException } from '@nestjs/common';
+import { ResetPasswordDto } from './dto/reset-password.dto';
+
+import { UserHelper } from './helper/user-function';
+import { OtpHelper } from './helper/otp.helper';
+import { USER_MESSAGES } from './helper/user-message';
+import { RegisterDto } from './dto/register.dto';
+import { VerifyOtpDto } from './dto/verify-otp.dto';
+import { ResendOtpDto } from './dto/resend-otp.dto';
+import { LoginDto } from './dto/login.dto';
+import { RefreshTokenDto } from './dto/refresh-token.dto';
+import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
+import { VerifyPasswordResetOtpDto } from './dto/verify-password-reset-otp.dto';
+
+@Injectable()
+export class UserAuthService {
+  constructor(
+    private readonly mailService: MailService,
+    private readonly dataSource: DataSource,
+    private readonly userHelper: UserHelper,
+    private readonly otpHelper: OtpHelper,
+    private readonly jwtHelper: JwtHelper,
+  ) {}
+
+async register(registerDto: RegisterDto) {
+  const email = this.userHelper.normalizeEmail(registerDto.email);
+  const firstName = this.userHelper.normalizeName(registerDto.firstName);
+  const lastName = this.userHelper.normalizeName(registerDto.lastName);
+
+  const existingUser = await this.dataSource
+    .getRepository(User)
+    .findOne({
+      where: { email },
+    });
+
+  if (existingUser) {
+    throw new ConflictException(USER_MESSAGES.EMAIL_ALREADY_EXISTS);
+  }
+
+  const passwordHash = await bcrypt.hash(registerDto.password, 12);
+
+  const otp = this.otpHelper.generateOtp();
+  const otpHash = await this.otpHelper.hashOtp(otp);
+
+  const expirationMinutes = this.otpHelper.otpExpirationMinutes;
+  const expiresAt = new Date(
+    Date.now() + expirationMinutes * 60 * 1000,
+  );
+
+  await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+    const verificationRepository = manager.getRepository(EmailVerification);
+
+    const user = userRepository.create({
+      firstName,
+      lastName,
+      email,
+      password: passwordHash,
+      role: UserRole.CUSTOMER,
+      isVerified: false,
+      isActive: true,
+    });
+
+    const savedUser = await userRepository.save(user);
+
+    const verification = verificationRepository.create({
+      userId: savedUser.id,
+      purpose: OtpPurpose.EMAIL_VERIFICATION,
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      lastSentAt: new Date(),
+    });
+
+    await verificationRepository.save(verification);
+  });
+
+  try {
+    await this.mailService.sendEmailVerification(
+      email,
+      firstName,
+      otp,
+      expirationMinutes,
+    );
+  } catch {
+    // The registration and OTP remain stored.
+    // The user can request another verification code.
+    throw new BadRequestException(
+      'Your account was created, but the verification email could not be sent. Please request another code.',
+    );
+  }
+
+  return {
+    message: USER_MESSAGES.REGISTRATION_SUCCESSFUL,
+    email,
+    requiresEmailVerification: true,
+  };
+}
+
+
+async verifyEmail(verifyOtpDto: VerifyOtpDto) {
+  const email = this.userHelper.normalizeEmail(verifyOtpDto.email);
+
+  const result = await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+    const verificationRepository = manager.getRepository(EmailVerification);
+
+    const user = await userRepository.findOne({
+      where: { email },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (!user) {
+      return 'INVALID';
+    }
+
+    if (user.isVerified) {
+      return 'ALREADY_VERIFIED';
+    }
+
+    const verification = await verificationRepository
+      .createQueryBuilder('verification')
+      .addSelect('verification.otpHash')
+      .where('verification.userId = :userId', { userId: user.id })
+      .andWhere('verification.purpose = :purpose', {
+        purpose: OtpPurpose.EMAIL_VERIFICATION,
+      })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (!verification) {
+      return 'INVALID';
+    }
+
+    if (this.otpHelper.isOtpExpired(verification.expiresAt)) {
+      await verificationRepository.remove(verification);
+      return 'EXPIRED';
+    }
+
+    if (verification.attempts >= this.otpHelper.maxVerificationAttempts) {
+      await verificationRepository.remove(verification);
+      return 'MAX_ATTEMPTS';
+    }
+
+    const isValidOtp = await this.otpHelper.verifyOtp(
+      verifyOtpDto.otp,
+      verification.otpHash,
+    );
+
+    if (!isValidOtp) {
+      verification.attempts += 1;
+
+      if (verification.attempts >= this.otpHelper.maxVerificationAttempts) {
+        await verificationRepository.remove(verification);
+        return 'MAX_ATTEMPTS';
+      }
+
+      await verificationRepository.save(verification);
+      return 'INVALID';
+    }
+
+    user.isVerified = true;
+
+    await userRepository.save(user);
+    await verificationRepository.remove(verification);
+
+    return 'SUCCESS';
+  });
+
+  if (result === 'EXPIRED') {
+    throw new BadRequestException(USER_MESSAGES.OTP_EXPIRED);
+  }
+
+  if (result === 'MAX_ATTEMPTS') {
+    throw new BadRequestException(
+      'Maximum verification attempts exceeded. Please request a new OTP.',
+    );
+  }
+
+  if (result === 'ALREADY_VERIFIED') {
+    throw new BadRequestException('Email address has already been verified.');
+  }
+
+  if (result !== 'SUCCESS') {
+    throw new BadRequestException(USER_MESSAGES.OTP_INVALID);
+  }
+
+  return {
+    message: USER_MESSAGES.EMAIL_VERIFICATION_SUCCESSFUL,
+    email,
+    isVerified: true,
+  };
+}
+
+async resendVerificationOtp(resendOtpDto: ResendOtpDto) {
+  const email = this.userHelper.normalizeEmail(resendOtpDto.email);
+
+  const otp = this.otpHelper.generateOtp();
+  const otpHash = await this.otpHelper.hashOtp(otp);
+
+  const expirationMinutes = this.otpHelper.otpExpirationMinutes;
+
+  const expiresAt = new Date(
+    Date.now() + expirationMinutes * 60 * 1000,
+  );
+
+  const result = await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+    const verificationRepository = manager.getRepository(EmailVerification);
+
+    const user = await userRepository.findOne({
+      where: { email },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (!user || user.isVerified || !user.isActive) {
+      return null;
+    }
+
+    const verification = await verificationRepository
+      .createQueryBuilder('verification')
+      .where('verification.userId = :userId', { userId: user.id })
+      .andWhere('verification.purpose = :purpose', {
+        purpose: OtpPurpose.EMAIL_VERIFICATION,
+      })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (
+      verification &&
+      this.otpHelper.isResendCooldownActive(verification.lastSentAt)
+    ) {
+      return null;
+    }
+
+    if (verification) {
+      await verificationRepository.remove(verification);
+    }
+
+    const newVerification = verificationRepository.create({
+      userId: user.id,
+      purpose: OtpPurpose.EMAIL_VERIFICATION,
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      lastSentAt: new Date(),
+    });
+
+    await verificationRepository.save(newVerification);
+
+    return {
+      firstName: user.firstName,
+    };
+  });
+
+  if (result) {
+    try {
+      await this.mailService.sendEmailVerification(
+        email,
+        result.firstName,
+        otp,
+        expirationMinutes,
+      );
+    } catch {
+      // Keep the response generic to avoid exposing account existence.
+      // The user can retry after the resend cooldown.
+    }
+  }
+
+  return {
+    message: USER_MESSAGES.OTP_SENT,
+  };
+}
+
+async login(loginDto: LoginDto) {
+  const email = this.userHelper.normalizeEmail(loginDto.email);
+
+  const maxFailedAttempts = 5;
+  const lockoutDurationMinutes = 15;
+
+  const result = await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+
+    const user = await userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.password')
+      .addSelect('user.refreshTokenHash')
+      .where('user.email = :email', { email })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (!user) {
+      return { status: 'INVALID_CREDENTIALS' };
+    }
+
+    if (
+      user.loginBlockedUntil &&
+      user.loginBlockedUntil.getTime() > Date.now()
+    ) {
+      return { status: 'BLOCKED' };
+    }
+
+    if (user.loginBlockedUntil) {
+      user.loginBlockedUntil = null;
+      user.failedLoginAttempts = 0;
+    }
+
+    const passwordMatches = await bcrypt.compare(
+      loginDto.password,
+      user.password,
+    );
+
+    if (!passwordMatches) {
+      user.failedLoginAttempts += 1;
+
+      if (user.failedLoginAttempts >= maxFailedAttempts) {
+        user.loginBlockedUntil = new Date(
+          Date.now() + lockoutDurationMinutes * 60 * 1000,
+        );
+
+        await userRepository.save(user);
+
+        return { status: 'BLOCKED' };
+      }
+
+      await userRepository.save(user);
+
+      return { status: 'INVALID_CREDENTIALS' };
+    }
+
+    if (!user.isActive) {
+      return { status: 'DISABLED' };
+    }
+
+    if (!user.isVerified) {
+      return { status: 'EMAIL_NOT_VERIFIED' };
+    }
+
+    user.failedLoginAttempts = 0;
+    user.loginBlockedUntil = null;
+    user.lastLoginAt = new Date();
+
+    const accessToken = await this.jwtHelper.generateAccessToken(user);
+    const refreshToken = await this.jwtHelper.generateRefreshToken(user);
+
+    user.refreshTokenHash = await bcrypt.hash(refreshToken, 12);
+
+    await userRepository.save(user);
+
+    return {
+      status: 'SUCCESS',
+      user: {
+        id: user.id,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        email: user.email,
+        role: user.role,
+      },
+      accessToken,
+      refreshToken,
+    };
+  });
+
+  if (result.status === 'INVALID_CREDENTIALS') {
+    throw new BadRequestException(USER_MESSAGES.INVALID_CREDENTIALS);
+  }
+
+  if (result.status === 'BLOCKED') {
+    throw new BadRequestException(
+      USER_MESSAGES.ACCOUNT_TEMPORARILY_BLOCKED,
+    );
+  }
+
+  if (result.status === 'DISABLED') {
+    throw new BadRequestException(USER_MESSAGES.ACCOUNT_DISABLED);
+  }
+
+  if (result.status === 'EMAIL_NOT_VERIFIED') {
+    throw new BadRequestException(USER_MESSAGES.EMAIL_NOT_VERIFIED);
+  }
+
+  if (result.status !== 'SUCCESS') {
+    throw new BadRequestException(USER_MESSAGES.INVALID_CREDENTIALS);
+  }
+
+  return {
+    message: USER_MESSAGES.LOGIN_SUCCESSFUL,
+    user: result.user,
+    tokens: {
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+    },
+  };
+}
+
+async refreshToken(refreshTokenDto: RefreshTokenDto) {
+  let payload;
+
+  try {
+    payload = await this.jwtHelper.verifyRefreshToken(
+      refreshTokenDto.refreshToken,
+    );
+  } catch {
+    throw new BadRequestException(USER_MESSAGES.INVALID_TOKEN);
+  }
+
+  const result = await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+
+    const user = await userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.refreshTokenHash')
+      .where('user.id = :id', { id: payload.sub })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (!user || !user.isActive || !user.isVerified) {
+      return null;
+    }
+
+    if (user.authVersion !== payload.authVersion) {
+      return null;
+    }
+
+    if (!user.refreshTokenHash) {
+      return null;
+    }
+
+    const tokenMatches = await bcrypt.compare(
+      refreshTokenDto.refreshToken,
+      user.refreshTokenHash,
+    );
+
+    if (!tokenMatches) {
+      return null;
+    }
+
+    const newAccessToken = await this.jwtHelper.generateAccessToken(user);
+    const newRefreshToken = await this.jwtHelper.generateRefreshToken(user);
+
+    user.refreshTokenHash = await bcrypt.hash(newRefreshToken, 12);
+
+    await userRepository.save(user);
+
+    return {
+      accessToken: newAccessToken,
+      refreshToken: newRefreshToken,
+    };
+  });
+
+  if (!result) {
+    throw new BadRequestException(USER_MESSAGES.INVALID_TOKEN);
+  }
+
+  return {
+    message: 'Tokens refreshed successfully.',
+    tokens: result,
+  };
+}
+
+async logout(refreshTokenDto: RefreshTokenDto) {
+  let payload;
+
+  try {
+    payload = await this.jwtHelper.verifyRefreshToken(
+      refreshTokenDto.refreshToken,
+    );
+  } catch {
+    throw new BadRequestException(USER_MESSAGES.INVALID_TOKEN);
+  }
+
+  const loggedOut = await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+
+    const user = await userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.refreshTokenHash')
+      .where('user.id = :id', { id: payload.sub })
+      .setLock('pessimistic_write')
+      .getOne();
+
+    if (
+      !user ||
+      !user.refreshTokenHash ||
+      user.authVersion !== payload.authVersion
+    ) {
+      return false;
+    }
+
+    const tokenMatches = await bcrypt.compare(
+      refreshTokenDto.refreshToken,
+      user.refreshTokenHash,
+    );
+
+    if (!tokenMatches) {
+      return false;
+    }
+
+    user.refreshTokenHash = null;
+
+    await userRepository.save(user);
+
+    return true;
+  });
+
+  if (!loggedOut) {
+    throw new BadRequestException(USER_MESSAGES.INVALID_TOKEN);
+  }
+
+  return {
+    message: USER_MESSAGES.LOGOUT_SUCCESSFUL,
+  };
+}
+
+async requestPasswordReset(
+  requestPasswordResetDto: RequestPasswordResetDto,
+) {
+  const email = this.userHelper.normalizeEmail(
+    requestPasswordResetDto.email,
+  );
+
+  const otp = this.otpHelper.generateOtp();
+  const otpHash = await this.otpHelper.hashOtp(otp);
+
+  const expirationMinutes = this.otpHelper.otpExpirationMinutes;
+
+  const expiresAt = new Date(
+    Date.now() + expirationMinutes * 60 * 1000,
+  );
+
+  const result = await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+    const verificationRepository = manager.getRepository(EmailVerification);
+
+    const user = await userRepository.findOne({
+      where: { email },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (!user || !user.isVerified || !user.isActive) {
+      return null;
+    }
+
+    const existingVerification = await verificationRepository.findOne({
+      where: {
+        userId: user.id,
+        purpose: OtpPurpose.PASSWORD_RESET,
+      },
+    });
+
+    if (
+      existingVerification &&
+      this.otpHelper.isResendCooldownActive(
+        existingVerification.lastSentAt,
+      )
+    ) {
+      return null;
+    }
+
+    if (existingVerification) {
+      await verificationRepository.remove(existingVerification);
+    }
+
+    const verification = verificationRepository.create({
+      userId: user.id,
+      purpose: OtpPurpose.PASSWORD_RESET,
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      lastSentAt: new Date(),
+    });
+
+    await verificationRepository.save(verification);
+
+    return {
+      firstName: user.firstName,
+    };
+  });
+
+  if (result) {
+    try {
+      await this.mailService.sendPasswordResetEmail(
+        email,
+        result.firstName,
+        otp,
+        expirationMinutes,
+      );
+    } catch {
+      // Keep the response generic to avoid revealing account existence.
+    }
+  }
+
+  return {
+    message: 'If an eligible account exists, password reset instructions will be sent.',
+  };
+}
+
+
+async verifyPasswordResetOtp(
+  verifyPasswordResetOtpDto: VerifyPasswordResetOtpDto,
+) {
+  const email = this.userHelper.normalizeEmail(
+    verifyPasswordResetOtpDto.email,
+  );
+
+  const { otp } = verifyPasswordResetOtpDto;
+
+  const result = await this.dataSource.transaction(async (manager) => {
+    const userRepository = manager.getRepository(User);
+    const verificationRepository =
+      manager.getRepository(EmailVerification);
+
+    const user = await userRepository.findOne({
+      where: { email },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (!user || !user.isVerified || !user.isActive) {
+      return { status: 'invalid' as const };
+    }
+
+    const verification = await verificationRepository
+      .createQueryBuilder('verification')
+      .addSelect('verification.otpHash')
+      .setLock('pessimistic_write')
+      .where('verification.userId = :userId', {
+        userId: user.id,
+      })
+      .andWhere('verification.purpose = :purpose', {
+        purpose: OtpPurpose.PASSWORD_RESET,
+      })
+      .getOne();
+
+    if (!verification) {
+      return { status: 'invalid' as const };
+    }
+
+    if (this.otpHelper.isOtpExpired(verification.expiresAt)) {
+      await verificationRepository.remove(verification);
+      return { status: 'expired' as const };
+    }
+
+    if (
+      verification.attempts >=
+      this.otpHelper.maxVerificationAttempts
+    ) {
+      await verificationRepository.remove(verification);
+      return { status: 'invalid' as const };
+    }
+
+    const isValid = await this.otpHelper.verifyOtp(
+      otp,
+      verification.otpHash,
+    );
+
+    if (!isValid) {
+      verification.attempts += 1;
+
+      await verificationRepository.save(verification);
+
+      return { status: 'invalid' as const };
+    }
+
+    await verificationRepository.remove(verification);
+
+    const resetToken =
+      await this.jwtHelper.generatePasswordResetToken(user);
+
+    return {
+      status: 'success' as const,
+      resetToken,
+    };
+  });
+
+  if (result.status === 'expired') {
+    throw new BadRequestException(USER_MESSAGES.OTP_EXPIRED);
+  }
+
+  if (result.status !== 'success') {
+    throw new BadRequestException(USER_MESSAGES.OTP_INVALID);
+  }
+
+  return {
+    message: 'Password reset code verified successfully.',
+    resetToken: result.resetToken,
+  };
+}
+
+
+
+async resetPassword(resetPasswordDto: ResetPasswordDto) {
+  const { resetToken, newPassword, confirmPassword } =
+    resetPasswordDto;
+
+  if (newPassword !== confirmPassword) {
+    throw new BadRequestException(
+      USER_MESSAGES.PASSWORDS_DO_NOT_MATCH,
+    );
+  }
+
+  let payload;
+
+  try {
+    payload =
+      await this.jwtHelper.verifyPasswordResetToken(resetToken);
+  } catch {
+    throw new UnauthorizedException(USER_MESSAGES.INVALID_TOKEN);
+  }
+
+  const hashedPassword = await bcrypt.hash(newPassword, 12);
+
+  const passwordUpdated = await this.dataSource.transaction(
+    async (manager) => {
+      const userRepository = manager.getRepository(User);
+
+      const user = await userRepository
+        .createQueryBuilder('user')
+        .addSelect('user.refreshTokenHash')
+        .setLock('pessimistic_write')
+        .where('user.id = :userId', {
+          userId: payload.sub,
+        })
+        .getOne();
+
+      if (
+        !user ||
+        !user.isActive ||
+        !user.isVerified ||
+        user.authVersion !== payload.authVersion
+      ) {
+        return false;
+      }
+
+      user.password = hashedPassword;
+      user.authVersion += 1;
+      user.refreshTokenHash = null;
+      user.failedLoginAttempts = 0;
+      user.loginBlockedUntil = null;
+
+      await userRepository.save(user);
+
+      return true;
+    },
+  );
+
+  if (!passwordUpdated) {
+    throw new UnauthorizedException(USER_MESSAGES.INVALID_TOKEN);
+  }
+
+  return {
+    message: USER_MESSAGES.PASSWORD_RESET_SUCCESSFUL,
+  };
+}
+
+
+
+}
