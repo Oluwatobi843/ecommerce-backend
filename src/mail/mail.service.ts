@@ -5,6 +5,7 @@ import {
   Inject,
 } from '@nestjs/common';
 import type { Transporter } from 'nodemailer';
+import { EmailVerificationTemplate } from './templates/email-verification.template';
 
 @Injectable()
 export class MailService {
@@ -40,4 +41,23 @@ export class MailService {
       );
     }
   }
+
+  async sendEmailVerification(
+  to: string,
+  firstName: string,
+  otp: string,
+  expirationMinutes: number,
+): Promise<void> {
+  const html = EmailVerificationTemplate.generate(
+    firstName,
+    otp,
+    expirationMinutes,
+  );
+
+  await this.sendEmail(
+    to,
+    'Verify Your Email Address',
+    html,
+  );
+}
 }
