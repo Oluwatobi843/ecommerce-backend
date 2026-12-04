@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import type { Transporter } from 'nodemailer';
 import { EmailVerificationTemplate } from './templates/email-verification.template';
+import { PasswordResetTemplate } from './templates/password-reset.template';
 
 @Injectable()
 export class MailService {
@@ -60,4 +61,24 @@ export class MailService {
     html,
   );
 }
+
+async sendPasswordResetEmail(
+  to: string,
+  firstName: string,
+  otp: string,
+  expirationMinutes: number,
+): Promise<void> {
+  const html = PasswordResetTemplate.generate(
+    firstName,
+    otp,
+    expirationMinutes,
+  );
+
+  await this.sendEmail(
+    to,
+    'Reset Your Password',
+    html,
+  );
+} 
+
 }

@@ -8,7 +8,8 @@ export interface AuthTokenPayload {
   sub: string;
   role: User['role'];
   authVersion: number;
-  tokenType: 'access' | 'refresh';
+  email?: string;
+  tokenType: 'access' | 'refresh' | 'password-reset' | 'registration';
 }
 
 @Injectable()
@@ -79,4 +80,84 @@ export class JwtHelper {
 
     return payload;
   }
+
+  async generatePasswordResetToken(
+  user: Pick<User, 'id' | 'role' | 'authVersion'>,
+): Promise<string> {
+  const payload: AuthTokenPayload = {
+    sub: user.id,
+    role: user.role,
+    authVersion: user.authVersion,
+    tokenType: 'password-reset',
+  };
+
+  return this.jwtService.signAsync(payload, {
+    secret: this.configService.getOrThrow<string>(
+      'JWT_ACCESS_SECRET',
+    ),
+    expiresIn: '10m',
+  });
+  }
+
+  async verifyPasswordResetToken(
+  token: string,
+): Promise<AuthTokenPayload> {
+  const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
+    token,
+    {
+      secret: this.configService.getOrThrow<string>(
+        'JWT_ACCESS_SECRET',
+      ),
+    },
+  );
+
+  if (payload.tokenType !== 'password-reset') {
+    throw new UnauthorizedException(
+      'Invalid password reset token',
+    );
+  }
+
+  return payload;
+  }
+
+  async generateRegistrationToken(
+  user: Pick<User, 'id' | 'role' | 'authVersion' | 'email'>,
+): Promise<string> {
+  const payload: AuthTokenPayload = {
+    sub: user.id,
+    role: user.role,
+    authVersion: user.authVersion,
+    email: user.email,
+    tokenType: 'registration',
+  };
+
+  return this.jwtService.signAsync(payload, {
+    secret: this.configService.getOrThrow<string>(
+      'JWT_ACCESS_SECRET',
+    ),
+    expiresIn: '15m',
+  });
+}
+
+async verifyRegistrationToken(
+  token: string,
+): Promise<AuthTokenPayload> {
+  const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
+    token,
+    {
+      secret: this.configService.getOrThrow<string>(
+        'JWT_ACCESS_SECRET',
+      ),
+    },
+  );
+
+  if (payload.tokenType !== 'registration' || !payload.email) {
+    throw new UnauthorizedException(
+      'Invalid registration token',
+    );
+  }
+
+  return payload;
+}
+
 }
