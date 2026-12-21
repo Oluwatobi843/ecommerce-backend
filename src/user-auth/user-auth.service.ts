@@ -40,6 +40,7 @@ export class UserAuthService {
     private readonly jwtHelper: JwtHelper,
   ) {}
 
+
 async register(registerDto: RegisterDto) {
   const email = this.userHelper.normalizeEmail(registerDto.email);
   const firstName = this.userHelper.normalizeName(registerDto.firstName);
@@ -61,13 +62,15 @@ async register(registerDto: RegisterDto) {
   const otpHash = await this.otpHelper.hashOtp(otp);
 
   const expirationMinutes = this.otpHelper.otpExpirationMinutes;
+
   const expiresAt = new Date(
     Date.now() + expirationMinutes * 60 * 1000,
   );
 
-  await this.dataSource.transaction(async (manager) => {
+  const savedUser = await this.dataSource.transaction(async (manager) => {
     const userRepository = manager.getRepository(User);
-    const verificationRepository = manager.getRepository(EmailVerification);
+    const verificationRepository =
+      manager.getRepository(EmailVerification);
 
     const user = userRepository.create({
       firstName,
@@ -79,10 +82,10 @@ async register(registerDto: RegisterDto) {
       isActive: true,
     });
 
-    const savedUser = await userRepository.save(user);
+    const createdUser = await userRepository.save(user);
 
     const verification = verificationRepository.create({
-      userId: savedUser.id,
+      userId: createdUser.id,
       purpose: OtpPurpose.EMAIL_VERIFICATION,
       otpHash,
       expiresAt,
@@ -91,7 +94,12 @@ async register(registerDto: RegisterDto) {
     });
 
     await verificationRepository.save(verification);
+
+    return createdUser;
   });
+
+  const registrationToken =
+    await this.jwtHelper.generateRegistrationToken(savedUser);
 
   try {
     await this.mailService.sendEmailVerification(
@@ -101,8 +109,6 @@ async register(registerDto: RegisterDto) {
       expirationMinutes,
     );
   } catch {
-    // The registration and OTP remain stored.
-    // The user can request another verification code.
     throw new BadRequestException(
       'Your account was created, but the verification email could not be sent. Please request another code.',
     );
@@ -111,9 +117,11 @@ async register(registerDto: RegisterDto) {
   return {
     message: USER_MESSAGES.REGISTRATION_SUCCESSFUL,
     email,
+    registrationToken,
     requiresEmailVerification: true,
   };
 }
+
 
 
 async verifyEmail(verifyOtpDto: VerifyOtpDto) {
