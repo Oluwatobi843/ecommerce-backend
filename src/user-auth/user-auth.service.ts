@@ -712,8 +712,6 @@ async verifyPasswordResetOtp(
   };
 }
 
-
-
 async resetPassword(resetPasswordDto: ResetPasswordDto) {
   const { resetToken, newPassword, confirmPassword } =
     resetPasswordDto;
@@ -777,7 +775,5 @@ async resetPassword(resetPasswordDto: ResetPasswordDto) {
     message: USER_MESSAGES.PASSWORD_RESET_SUCCESSFUL,
   };
 }
-
-
 
 }
