@@ -40,6 +40,7 @@ export class UserAuthService {
     private readonly jwtHelper: JwtHelper,
   ) {}
 
+
 async register(registerDto: RegisterDto) {
   const email = this.userHelper.normalizeEmail(registerDto.email);
   const firstName = this.userHelper.normalizeName(registerDto.firstName);
@@ -61,13 +62,15 @@ async register(registerDto: RegisterDto) {
   const otpHash = await this.otpHelper.hashOtp(otp);
 
   const expirationMinutes = this.otpHelper.otpExpirationMinutes;
+
   const expiresAt = new Date(
     Date.now() + expirationMinutes * 60 * 1000,
   );
 
-  await this.dataSource.transaction(async (manager) => {
+  const savedUser = await this.dataSource.transaction(async (manager) => {
     const userRepository = manager.getRepository(User);
-    const verificationRepository = manager.getRepository(EmailVerification);
+    const verificationRepository =
+      manager.getRepository(EmailVerification);
 
     const user = userRepository.create({
       firstName,
@@ -79,10 +82,10 @@ async register(registerDto: RegisterDto) {
       isActive: true,
     });
 
-    const savedUser = await userRepository.save(user);
+    const createdUser = await userRepository.save(user);
 
     const verification = verificationRepository.create({
-      userId: savedUser.id,
+      userId: createdUser.id,
       purpose: OtpPurpose.EMAIL_VERIFICATION,
       otpHash,
       expiresAt,
@@ -91,7 +94,12 @@ async register(registerDto: RegisterDto) {
     });
 
     await verificationRepository.save(verification);
+
+    return createdUser;
   });
+
+  const registrationToken =
+    await this.jwtHelper.generateRegistrationToken(savedUser);
 
   try {
     await this.mailService.sendEmailVerification(
@@ -101,8 +109,6 @@ async register(registerDto: RegisterDto) {
       expirationMinutes,
     );
   } catch {
-    // The registration and OTP remain stored.
-    // The user can request another verification code.
     throw new BadRequestException(
       'Your account was created, but the verification email could not be sent. Please request another code.',
     );
@@ -111,9 +117,11 @@ async register(registerDto: RegisterDto) {
   return {
     message: USER_MESSAGES.REGISTRATION_SUCCESSFUL,
     email,
+    registrationToken,
     requiresEmailVerification: true,
   };
 }
+
 
 
 async verifyEmail(verifyOtpDto: VerifyOtpDto) {
@@ -613,7 +621,6 @@ async requestPasswordReset(
   };
 }
 
-
 async verifyPasswordResetOtp(
   verifyPasswordResetOtpDto: VerifyPasswordResetOtpDto,
 ) {
@@ -634,28 +641,28 @@ async verifyPasswordResetOtp(
     });
 
     if (!user || !user.isVerified || !user.isActive) {
-      return { status: 'invalid' as const };
+      return { status: 'INVALID' as const };
     }
 
     const verification = await verificationRepository
       .createQueryBuilder('verification')
       .addSelect('verification.otpHash')
-      .setLock('pessimistic_write')
       .where('verification.userId = :userId', {
         userId: user.id,
       })
       .andWhere('verification.purpose = :purpose', {
         purpose: OtpPurpose.PASSWORD_RESET,
       })
+      .setLock('pessimistic_write')
       .getOne();
 
     if (!verification) {
-      return { status: 'invalid' as const };
+      return { status: 'INVALID' as const };
     }
 
     if (this.otpHelper.isOtpExpired(verification.expiresAt)) {
       await verificationRepository.remove(verification);
-      return { status: 'expired' as const };
+      return { status: 'EXPIRED' as const };
     }
 
     if (
@@ -663,7 +670,7 @@ async verifyPasswordResetOtp(
       this.otpHelper.maxVerificationAttempts
     ) {
       await verificationRepository.remove(verification);
-      return { status: 'invalid' as const };
+      return { status: 'MAX_ATTEMPTS' as const };
     }
 
     const isValid = await this.otpHelper.verifyOtp(
@@ -674,37 +681,50 @@ async verifyPasswordResetOtp(
     if (!isValid) {
       verification.attempts += 1;
 
-      await verificationRepository.save(verification);
+      if (
+        verification.attempts >=
+        this.otpHelper.maxVerificationAttempts
+      ) {
+        await verificationRepository.remove(verification);
+        return { status: 'MAX_ATTEMPTS' as const };
+      }
 
-      return { status: 'invalid' as const };
+      await verificationRepository.save(verification);
+      return { status: 'INVALID' as const };
     }
 
     await verificationRepository.remove(verification);
 
-    const resetToken =
-      await this.jwtHelper.generatePasswordResetToken(user);
-
     return {
-      status: 'success' as const,
-      resetToken,
+      status: 'SUCCESS' as const,
+      user,
     };
   });
 
-  if (result.status === 'expired') {
+  if (result.status === 'EXPIRED') {
     throw new BadRequestException(USER_MESSAGES.OTP_EXPIRED);
   }
 
-  if (result.status !== 'success') {
+  if (result.status === 'MAX_ATTEMPTS') {
+    throw new BadRequestException(
+      'Maximum OTP verification attempts exceeded. Request a new code.',
+    );
+  }
+
+  if (result.status === 'INVALID') {
     throw new BadRequestException(USER_MESSAGES.OTP_INVALID);
   }
 
+  const resetToken = await this.jwtHelper.generatePasswordResetToken(
+    result.user,
+  );
+
   return {
     message: 'Password reset code verified successfully.',
-    resetToken: result.resetToken,
+    resetToken,
+    expiresIn: '10 minutes',
   };
 }
-
-
 
 async resetPassword(resetPasswordDto: ResetPasswordDto) {
   const { resetToken, newPassword, confirmPassword } =
@@ -769,7 +789,5 @@ async resetPassword(resetPasswordDto: ResetPasswordDto) {
     message: USER_MESSAGES.PASSWORD_RESET_SUCCESSFUL,
   };
 }
-
-
 
 }
