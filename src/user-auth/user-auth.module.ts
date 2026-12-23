@@ -14,6 +14,8 @@ import { ManagerAccessHelper } from './helper/manager-access.helper';
 import { EmailVerification } from './entities/email-verification.entity';
 import { OtpHelper } from './helper/otp.helper';
 import { MailModule } from '../mail/mail.module';
+import { JwtStrategy } from './strategies/jwt.strategy';
+import { RolesGuard } from './guards/roles.guard';
 
 @Module({
   imports: [
@@ -29,6 +31,8 @@ import { MailModule } from '../mail/mail.module';
     OtpHelper,
     UserOnboardingHelper,
     ManagerAccessHelper,
+     JwtStrategy,
+     RolesGuard,
   ],
   exports: [UserAuthService],
 })
