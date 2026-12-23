@@ -1,0 +1,21 @@
+
+export const USER_MESSAGES = {
+  REGISTRATION_SUCCESSFUL: 'Registration successful. Please verify your email.',
+  LOGIN_SUCCESSFUL: 'Login successful.',
+  LOGOUT_SUCCESSFUL: 'Logout successful.',
+  EMAIL_VERIFICATION_SUCCESSFUL: 'Email verified successfully.',
+  OTP_SENT: 'Verification code sent successfully.',
+  OTP_INVALID: 'Invalid or expired verification code.',
+  OTP_EXPIRED: 'Verification code has expired.',
+  EMAIL_ALREADY_EXISTS: 'An account with this email already exists.',
+  EMAIL_NOT_VERIFIED: 'Please verify your email before logging in.',
+  INVALID_CREDENTIALS: 'Invalid email or password.',
+  ACCOUNT_DISABLED: 'Your account has been disabled.',
+  ACCOUNT_TEMPORARILY_BLOCKED: 'Too many failed login attempts. Please try again later.',
+  INVALID_TOKEN: 'Invalid or expired authentication token.',
+  PASSWORD_RESET_SUCCESSFUL: 'Password reset successfully.',
+  PASSWORDS_DO_NOT_MATCH: 'Passwords do not match.',
+  USER_NOT_FOUND: 'User not found.',
+  EMAIL_CHANGE_SUCCESSFUL: 'Email change request processed successfully.',
+  UNAUTHORIZED: 'You are not authorized to perform this action.',
+} as const;
