@@ -9,7 +9,11 @@ export interface AuthTokenPayload {
   role: User['role'];
   authVersion: number;
   email?: string;
-  tokenType: 'access' | 'refresh' | 'password-reset' | 'registration';
+  tokenType:
+    | 'access'
+    | 'refresh'
+    | 'password-reset'
+    | 'registration';
 }
 
 @Injectable()
@@ -30,7 +34,9 @@ export class JwtHelper {
     };
 
     return this.jwtService.signAsync(payload, {
-      secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+      secret: this.configService.getOrThrow<string>(
+        'JWT_ACCESS_SECRET',
+      ),
       expiresIn: '15m',
     });
   }
@@ -46,16 +52,22 @@ export class JwtHelper {
     };
 
     return this.jwtService.signAsync(payload, {
-      secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
+      secret: this.configService.getOrThrow<string>(
+        'JWT_REFRESH_SECRET',
+      ),
       expiresIn: '7d',
     });
   }
 
-  async verifyAccessToken(token: string): Promise<AuthTokenPayload> {
+  async verifyAccessToken(
+    token: string,
+  ): Promise<AuthTokenPayload> {
     const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
       token,
       {
-        secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        secret: this.configService.getOrThrow<string>(
+          'JWT_ACCESS_SECRET',
+        ),
       },
     );
 
@@ -66,11 +78,15 @@ export class JwtHelper {
     return payload;
   }
 
-  async verifyRefreshToken(token: string): Promise<AuthTokenPayload> {
+  async verifyRefreshToken(
+    token: string,
+  ): Promise<AuthTokenPayload> {
     const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
       token,
       {
-        secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
+        secret: this.configService.getOrThrow<string>(
+          'JWT_REFRESH_SECRET',
+        ),
       },
     );
 
@@ -82,82 +98,81 @@ export class JwtHelper {
   }
 
   async generatePasswordResetToken(
-  user: Pick<User, 'id' | 'role' | 'authVersion'>,
-): Promise<string> {
-  const payload: AuthTokenPayload = {
-    sub: user.id,
-    role: user.role,
-    authVersion: user.authVersion,
-    tokenType: 'password-reset',
-  };
+    user: Pick<User, 'id' | 'role' | 'authVersion'>,
+  ): Promise<string> {
+    const payload: AuthTokenPayload = {
+      sub: user.id,
+      role: user.role,
+      authVersion: user.authVersion,
+      tokenType: 'password-reset',
+    };
 
-  return this.jwtService.signAsync(payload, {
-    secret: this.configService.getOrThrow<string>(
-      'JWT_ACCESS_SECRET',
-    ),
-    expiresIn: '10m',
-  });
+    return this.jwtService.signAsync(payload, {
+      secret: this.configService.getOrThrow<string>(
+        'JWT_ACCESS_SECRET',
+      ),
+      expiresIn: '10m',
+    });
   }
 
   async verifyPasswordResetToken(
-  token: string,
-): Promise<AuthTokenPayload> {
-  const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
-    token,
-    {
-      secret: this.configService.getOrThrow<string>(
-        'JWT_ACCESS_SECRET',
-      ),
-    },
-  );
-
-  if (payload.tokenType !== 'password-reset') {
-    throw new UnauthorizedException(
-      'Invalid password reset token',
+    token: string,
+  ): Promise<AuthTokenPayload> {
+    const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
+      token,
+      {
+        secret: this.configService.getOrThrow<string>(
+          'JWT_ACCESS_SECRET',
+        ),
+      },
     );
-  }
 
-  return payload;
+    if (payload.tokenType !== 'password-reset') {
+      throw new UnauthorizedException(
+        'Invalid password reset token',
+      );
+    }
+
+    return payload;
   }
 
   async generateRegistrationToken(
-  user: Pick<User, 'id' | 'role' | 'authVersion' | 'email'>,
-): Promise<string> {
-  const payload: AuthTokenPayload = {
-    sub: user.id,
-    role: user.role,
-    authVersion: user.authVersion,
-    email: user.email,
-    tokenType: 'registration',
-  };
+    user: Pick<User, 'id' | 'role' | 'authVersion' | 'email'>,
+  ): Promise<string> {
+    const payload: AuthTokenPayload = {
+      sub: user.id,
+      role: user.role,
+      authVersion: user.authVersion,
+      email: user.email,
+      tokenType: 'registration',
+    };
 
-  return this.jwtService.signAsync(payload, {
-    secret: this.configService.getOrThrow<string>(
-      'JWT_ACCESS_SECRET',
-    ),
-    expiresIn: '15m',
-  });
-}
-
-async verifyRegistrationToken(
-  token: string,
-): Promise<AuthTokenPayload> {
-  const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
-    token,
-    {
+    return this.jwtService.signAsync(payload, {
       secret: this.configService.getOrThrow<string>(
-        'JWT_ACCESS_SECRET',
+        'JWT_REGISTRATION_SECRET',
       ),
-    },
-  );
-
-  if (payload.tokenType !== 'registration' || !payload.email) {
-    throw new UnauthorizedException(
-      'Invalid registration token',
-    );
+      expiresIn: '15m',
+    });
   }
 
-  return payload;
-}
+  async verifyRegistrationToken(
+    token: string,
+  ): Promise<AuthTokenPayload> {
+    const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(
+      token,
+      {
+        secret: this.configService.getOrThrow<string>(
+          'JWT_REGISTRATION_SECRET',
+        ),
+      },
+    );
 
+    if (payload.tokenType !== 'registration' || !payload.email) {
+      throw new UnauthorizedException(
+        'Invalid registration token',
+      );
+    }
+
+    return payload;
+  }
 }
