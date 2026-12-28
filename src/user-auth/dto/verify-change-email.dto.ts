@@ -8,10 +8,6 @@ import {
 } from 'class-validator';
 
 export class VerifyChangeEmailDto {
-  @IsString()
-  @IsNotEmpty()
-  registrationToken: string;
-
   @IsEmail()
   @IsNotEmpty()
   newEmail: string;

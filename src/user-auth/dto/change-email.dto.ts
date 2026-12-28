@@ -4,16 +4,18 @@ import {
   IsNotEmpty,
   IsString,
   MaxLength,
+  MinLength,
 } from 'class-validator';
 
 export class ChangeEmailDto {
-  @IsString()
-  @IsNotEmpty()
-  registrationToken: string;
-
   @IsEmail()
   @IsNotEmpty()
   @MaxLength(255)
   newEmail: string;
-}
 
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(8)
+  @MaxLength(72)
+  currentPassword: string;
+}

@@ -34,6 +34,9 @@ export class EmailVerification {
   @Column({ type: 'varchar', length: 255, select: false })
   otpHash: string;
 
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  pendingEmail: string | null;
+
   @Column({ type: 'timestamp' })
   expiresAt: Date;
 

@@ -13,6 +13,9 @@ import { JwtHelper } from './helper/jwt-helper';
 import { User } from './entities/user.entity';
 import { EmailVerification } from './entities/email-verification.entity';
 
+import { ChangeEmailDto } from './dto/change-email.dto';
+import { VerifyChangeEmailDto } from './dto/verify-change-email.dto';
+
 import { UserRole } from './enum/user-role';
 import { OtpPurpose } from './enum/otp-purpose';
 
@@ -789,5 +792,263 @@ async resetPassword(resetPasswordDto: ResetPasswordDto) {
     message: USER_MESSAGES.PASSWORD_RESET_SUCCESSFUL,
   };
 }
+
+
+  async changeEmail(
+    userId: string,
+    changeEmailDto: ChangeEmailDto,
+  ) {
+    const newEmail = this.userHelper.normalizeEmail(
+      changeEmailDto.newEmail,
+    );
+
+    const otp = this.otpHelper.generateOtp();
+    const otpHash = await this.otpHelper.hashOtp(otp);
+
+    const expirationMinutes = this.otpHelper.otpExpirationMinutes;
+
+    const expiresAt = new Date(
+      Date.now() + expirationMinutes * 60 * 1000,
+    );
+
+    const result = await this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const verificationRepository =
+        manager.getRepository(EmailVerification);
+
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || !user.isActive || !user.isVerified) {
+        return { status: 'INVALID_USER' as const };
+      }
+
+      if (user.email === newEmail) {
+        return { status: 'SAME_EMAIL' as const };
+      }
+
+      const existingUser = await userRepository.findOne({
+        where: { email: newEmail },
+      });
+
+      if (existingUser) {
+        return { status: 'EMAIL_EXISTS' as const };
+      }
+
+      const existingVerification = await verificationRepository
+        .createQueryBuilder('verification')
+        .where('verification.userId = :userId', { userId })
+        .andWhere('verification.purpose = :purpose', {
+          purpose: OtpPurpose.CHANGE_EMAIL,
+        })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (
+        existingVerification &&
+        this.otpHelper.isResendCooldownActive(
+          existingVerification.lastSentAt,
+        )
+      ) {
+        return { status: 'COOLDOWN' as const };
+      }
+
+      if (existingVerification) {
+        await verificationRepository.remove(existingVerification);
+      }
+
+      const verification = verificationRepository.create({
+        userId,
+        purpose: OtpPurpose.CHANGE_EMAIL,
+        otpHash,
+        pendingEmail: newEmail,
+        expiresAt,
+        attempts: 0,
+        lastSentAt: new Date(),
+      });
+
+      await verificationRepository.save(verification);
+
+      return {
+        status: 'SUCCESS' as const,
+        firstName: user.firstName,
+      };
+    });
+
+    if (result.status === 'INVALID_USER') {
+      throw new UnauthorizedException('Authentication required.');
+    }
+
+    if (result.status === 'SAME_EMAIL') {
+      throw new BadRequestException(
+        'The new email address is already your current email address.',
+      );
+    }
+
+    if (result.status === 'EMAIL_EXISTS') {
+      throw new ConflictException(
+        USER_MESSAGES.EMAIL_ALREADY_EXISTS,
+      );
+    }
+
+    if (result.status === 'COOLDOWN') {
+      throw new BadRequestException(
+        'Please wait before requesting another email verification code.',
+      );
+    }
+
+    try {
+      await this.mailService.sendChangeEmailOtp(
+        newEmail,
+        result.firstName,
+        otp,
+        expirationMinutes,
+      );
+    } catch {
+      await this.dataSource
+        .getRepository(EmailVerification)
+        .delete({
+          userId,
+          purpose: OtpPurpose.CHANGE_EMAIL,
+        });
+
+      throw new BadRequestException(
+        'Your email change request could not be sent. Please try again.',
+      );
+    }
+
+    return {
+      message: 'Email verification code sent to your new email address.',
+      newEmail,
+      expiresIn: `${expirationMinutes} minutes`,
+    };
+  }
+
+  async verifyChangeEmail(
+    userId: string,
+    verifyChangeEmailDto: VerifyChangeEmailDto,
+  ) {
+    const newEmail = this.userHelper.normalizeEmail(
+      verifyChangeEmailDto.newEmail,
+    );
+
+    const result = await this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const verificationRepository =
+        manager.getRepository(EmailVerification);
+
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || !user.isActive || !user.isVerified) {
+        return { status: 'INVALID_USER' as const };
+      }
+
+      const verification = await verificationRepository
+        .createQueryBuilder('verification')
+        .addSelect('verification.otpHash')
+        .where('verification.userId = :userId', { userId })
+        .andWhere('verification.purpose = :purpose', {
+          purpose: OtpPurpose.CHANGE_EMAIL,
+        })
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!verification || verification.pendingEmail !== newEmail) {
+        return { status: 'INVALID' as const };
+      }
+
+      if (this.otpHelper.isOtpExpired(verification.expiresAt)) {
+        await verificationRepository.remove(verification);
+        return { status: 'EXPIRED' as const };
+      }
+
+      if (
+        verification.attempts >=
+        this.otpHelper.maxVerificationAttempts
+      ) {
+        await verificationRepository.remove(verification);
+        return { status: 'MAX_ATTEMPTS' as const };
+      }
+
+      const isValidOtp = await this.otpHelper.verifyOtp(
+        verifyChangeEmailDto.otp,
+        verification.otpHash,
+      );
+
+      if (!isValidOtp) {
+        verification.attempts += 1;
+
+        if (
+          verification.attempts >=
+          this.otpHelper.maxVerificationAttempts
+        ) {
+          await verificationRepository.remove(verification);
+          return { status: 'MAX_ATTEMPTS' as const };
+        }
+
+        await verificationRepository.save(verification);
+        return { status: 'INVALID' as const };
+      }
+
+      const existingUser = await userRepository.findOne({
+        where: { email: newEmail },
+      });
+
+      if (existingUser && existingUser.id !== userId) {
+        await verificationRepository.remove(verification);
+        return { status: 'EMAIL_EXISTS' as const };
+      }
+
+      const oldEmail = user.email;
+
+      user.email = newEmail;
+      user.authVersion += 1;
+      user.refreshTokenHash = null;
+
+      await userRepository.save(user);
+      await verificationRepository.remove(verification);
+
+      return {
+        status: 'SUCCESS' as const,
+        oldEmail,
+        newEmail,
+      };
+    });
+
+    if (result.status === 'INVALID_USER') {
+      throw new UnauthorizedException('Authentication required.');
+    }
+
+    if (result.status === 'EXPIRED') {
+      throw new BadRequestException(USER_MESSAGES.OTP_EXPIRED);
+    }
+
+    if (result.status === 'MAX_ATTEMPTS') {
+      throw new BadRequestException(
+        'Maximum verification attempts exceeded. Please request a new code.',
+      );
+    }
+
+    if (result.status === 'EMAIL_EXISTS') {
+      throw new ConflictException(
+        USER_MESSAGES.EMAIL_ALREADY_EXISTS,
+      );
+    }
+
+    if (result.status === 'INVALID') {
+      throw new BadRequestException(USER_MESSAGES.OTP_INVALID);
+    }
+
+    return {
+      message: 'Your email address has been changed successfully.',
+      email: result.newEmail,
+    };
+  }
+
 
 }
