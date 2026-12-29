@@ -16,6 +16,10 @@ export class OtpHelper {
   }
 
   async hashOtp(otp: string): Promise<string> {
+    if (!/^\d{6}$/.test(otp)) {
+      throw new Error('OTP must contain exactly 6 digits.');
+    }
+
     return bcrypt.hash(otp, this.saltRounds);
   }
 
@@ -23,6 +27,10 @@ export class OtpHelper {
     otp: string,
     otpHash: string,
   ): Promise<boolean> {
+    if (!/^\d{6}$/.test(otp) || !otpHash) {
+      return false;
+    }
+
     return bcrypt.compare(otp, otpHash);
   }
 
