@@ -224,17 +224,11 @@ async verifyEmail(verifyOtpDto: VerifyOtpDto) {
   };
 }
 
+
 async resendVerificationOtp(resendOtpDto: ResendOtpDto) {
   const email = this.userHelper.normalizeEmail(resendOtpDto.email);
 
-  const otp = this.otpHelper.generateOtp();
-  const otpHash = await this.otpHelper.hashOtp(otp);
-
   const expirationMinutes = this.otpHelper.otpExpirationMinutes;
-
-  const expiresAt = new Date(
-    Date.now() + expirationMinutes * 60 * 1000,
-  );
 
   const result = await this.dataSource.transaction(async (manager) => {
     const userRepository = manager.getRepository(User);
@@ -265,6 +259,14 @@ async resendVerificationOtp(resendOtpDto: ResendOtpDto) {
       return null;
     }
 
+    // Generate and hash the OTP only after validation and cooldown checks.
+    const otp = this.otpHelper.generateOtp();
+    const otpHash = await this.otpHelper.hashOtp(otp);
+
+    const expiresAt = new Date(
+      Date.now() + expirationMinutes * 60 * 1000,
+    );
+
     if (verification) {
       await verificationRepository.remove(verification);
     }
@@ -282,6 +284,7 @@ async resendVerificationOtp(resendOtpDto: ResendOtpDto) {
 
     return {
       firstName: user.firstName,
+      otp,
     };
   });
 
@@ -290,7 +293,7 @@ async resendVerificationOtp(resendOtpDto: ResendOtpDto) {
       await this.mailService.sendEmailVerification(
         email,
         result.firstName,
-        otp,
+        result.otp,
         expirationMinutes,
       );
     } catch {
@@ -303,6 +306,7 @@ async resendVerificationOtp(resendOtpDto: ResendOtpDto) {
     message: USER_MESSAGES.OTP_SENT,
   };
 }
+
 
 async login(loginDto: LoginDto) {
   const email = this.userHelper.normalizeEmail(loginDto.email);
@@ -553,6 +557,7 @@ await userRepository.save(user);
   };
 }
 
+
 async requestPasswordReset(
   requestPasswordResetDto: RequestPasswordResetDto,
 ) {
@@ -560,14 +565,7 @@ async requestPasswordReset(
     requestPasswordResetDto.email,
   );
 
-  const otp = this.otpHelper.generateOtp();
-  const otpHash = await this.otpHelper.hashOtp(otp);
-
   const expirationMinutes = this.otpHelper.otpExpirationMinutes;
-
-  const expiresAt = new Date(
-    Date.now() + expirationMinutes * 60 * 1000,
-  );
 
   const result = await this.dataSource.transaction(async (manager) => {
     const userRepository = manager.getRepository(User);
@@ -598,6 +596,14 @@ async requestPasswordReset(
       return null;
     }
 
+    // Generate and hash the OTP only after validation and cooldown checks.
+    const otp = this.otpHelper.generateOtp();
+    const otpHash = await this.otpHelper.hashOtp(otp);
+
+    const expiresAt = new Date(
+      Date.now() + expirationMinutes * 60 * 1000,
+    );
+
     if (existingVerification) {
       await verificationRepository.remove(existingVerification);
     }
@@ -615,6 +621,7 @@ async requestPasswordReset(
 
     return {
       firstName: user.firstName,
+      otp,
     };
   });
 
@@ -623,7 +630,7 @@ async requestPasswordReset(
       await this.mailService.sendPasswordResetEmail(
         email,
         result.firstName,
-        otp,
+        result.otp,
         expirationMinutes,
       );
     } catch {
@@ -632,9 +639,11 @@ async requestPasswordReset(
   }
 
   return {
-    message: 'If an eligible account exists, password reset instructions will be sent.',
+    message:
+      'If an eligible account exists, password reset instructions will be sent.',
   };
 }
+
 
 async verifyPasswordResetOtp(
   verifyPasswordResetOtpDto: VerifyPasswordResetOtpDto,
