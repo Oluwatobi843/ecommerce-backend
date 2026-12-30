@@ -13,7 +13,10 @@ import { UserOnboardingHelper } from './helper/user-onboarding.helper';
 import { ManagerAccessHelper } from './helper/manager-access.helper';
 import { EmailVerification } from './entities/email-verification.entity';
 import { OtpHelper } from './helper/otp.helper';
+
 import { MailModule } from '../mail/mail.module';
+import { TwoFactorAuthModule } from '../two-factor-auth/two-factor-auth.module';
+
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { RolesGuard } from './guards/roles.guard';
 
@@ -21,7 +24,8 @@ import { RolesGuard } from './guards/roles.guard';
   imports: [
     TypeOrmModule.forFeature([User, EmailVerification]),
     JwtModule.register({}),
-     MailModule,
+    MailModule,
+    TwoFactorAuthModule,
   ],
   controllers: [UserAuthController],
   providers: [
@@ -31,8 +35,8 @@ import { RolesGuard } from './guards/roles.guard';
     OtpHelper,
     UserOnboardingHelper,
     ManagerAccessHelper,
-     JwtStrategy,
-     RolesGuard,
+    JwtStrategy,
+    RolesGuard,
   ],
   exports: [UserAuthService],
 })

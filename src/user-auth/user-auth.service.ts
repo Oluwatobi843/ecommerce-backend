@@ -36,6 +36,8 @@ import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
 import { VerifyPasswordResetOtpDto } from './dto/verify-password-reset-otp.dto';
 
+import { TwoFactorAuthService } from '../two-factor-auth/two-factor-auth.service';
+
 @Injectable()
 export class UserAuthService {
   constructor(
@@ -44,6 +46,7 @@ export class UserAuthService {
     private readonly userHelper: UserHelper,
     private readonly otpHelper: OtpHelper,
     private readonly jwtHelper: JwtHelper,
+    private readonly twoFactorAuthService: TwoFactorAuthService,
   ) {}
 
 

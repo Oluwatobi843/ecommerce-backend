@@ -7,6 +7,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { UserAuthModule } from './user-auth/user-auth.module';
 import { MailModule } from './mail/mail.module';
+import { TwoFactorAuthModule } from './two-factor-auth/two-factor-auth.module';
 
 
 @Module({
@@ -36,6 +37,8 @@ import { MailModule } from './mail/mail.module';
     UserAuthModule,
 
     MailModule,
+
+    TwoFactorAuthModule,
   ],
   controllers: [AppController],
   providers: [AppService],
