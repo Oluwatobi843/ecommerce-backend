@@ -28,6 +28,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { UserHelper } from './helper/user-function';
 import { OtpHelper } from './helper/otp.helper';
 import { USER_MESSAGES } from './helper/user-message';
+import { TWO_FACTOR_MESSAGES } from '../two-factor-auth/helper/two-factor-auth.messages';
 import { RegisterDto } from './dto/register.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { ResendOtpDto } from './dto/resend-otp.dto';
@@ -37,6 +38,7 @@ import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
 import { VerifyPasswordResetOtpDto } from './dto/verify-password-reset-otp.dto';
 
 import { TwoFactorAuthService } from '../two-factor-auth/two-factor-auth.service';
+
 
 @Injectable()
 export class UserAuthService {
@@ -375,6 +377,19 @@ async login(loginDto: LoginDto) {
       return { status: 'EMAIL_NOT_VERIFIED' };
     }
 
+    const twoFactorChallenge =
+  await this.twoFactorAuthService.createLoginChallengeIfRequired(
+    user,
+    manager,
+  );
+
+if (twoFactorChallenge) {
+  return {
+    status: 'TWO_FACTOR_REQUIRED' as const,
+    challenge: twoFactorChallenge,
+  };
+}
+
     user.failedLoginAttempts = 0;
     user.loginBlockedUntil = null;
     user.lastLoginAt = new Date();
@@ -422,6 +437,18 @@ if (result.status === 'EMAIL_NOT_VERIFIED') {
   throw new UnauthorizedException(
     USER_MESSAGES.EMAIL_NOT_VERIFIED,
   );
+}
+
+if (
+  result.status === 'TWO_FACTOR_REQUIRED' &&
+  result.challenge
+) {
+  return {
+    message: TWO_FACTOR_MESSAGES.LOGIN_CHALLENGE_REQUIRED,
+    requiresTwoFactor: true,
+    loginChallenge: result.challenge.loginChallenge,
+    expiresAt: result.challenge.expiresAt,
+  };
 }
 
 if (result.status !== 'SUCCESS') {
@@ -1118,7 +1145,5 @@ async verifyChangeEmail(
     email: result.newEmail,
   };
 }
-
-
 
 }
